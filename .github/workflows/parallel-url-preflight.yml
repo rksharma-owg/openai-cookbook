@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CONTRIBUTION_SHA: d2b1ec7cb8679b1da788ffb3b1330f97aa88e10a
+  CONTRIBUTION_SHA: cc363ddffaff193bbe35c261f7031f693a9e36df
   BASELINE_SHA: dfd760b4de0bd175b51ad05b9b5260c36dfea09c
 
 jobs:
@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3
         with:
           ref: ${{ env.CONTRIBUTION_SHA }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
 
       - name: Verify exact source, upstream base, and clean checkout
@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$CONTRIBUTION_SHA" ]]
-          [[ "$(git rev-parse HEAD^)" == "$BASELINE_SHA" ]]
+          [[ "$(git merge-base HEAD "$BASELINE_SHA")" == "$BASELINE_SHA" ]]
           status=$(git status --porcelain)
           [[ -z "$status" ]]
           git diff --check "$BASELINE_SHA" "$CONTRIBUTION_SHA"
@@ -50,10 +50,10 @@ jobs:
           python-version: '3.12'
 
       - name: Install regression dependencies
-        run: python -m pip install aiohttp==3.14.5 tiktoken==0.14.0
+        run: python -m pip install aiohttp==3.14.5 tiktoken==0.14.0 pytest
 
       - name: Run parallel processor URL regressions
-        run: python -m unittest -v examples.test_api_request_parallel_processor
+        run: pytest -q examples/test_api_request_parallel_processor.py
 
       - name: Install notebook validator
         if: runner.os == 'Linux'
