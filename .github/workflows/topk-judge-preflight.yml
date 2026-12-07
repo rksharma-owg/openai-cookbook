@@ -1,0 +1,67 @@
+name: Cookbook Top-K preflight
+
+on:
+  push:
+    branches: [ci/topk-judge-preflight]
+
+permissions:
+  contents: read
+
+env:
+  CONTRIBUTION_SHA: f284e56461d6dda4d7a4a97307e2d9d201feeded
+  BASELINE_SHA: dfd760b4de0bd175b51ad05b9b5260c36dfea09c
+
+jobs:
+  validate:
+    name: Validate Cookbook (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Enable Windows path protections
+        if: runner.os == 'Windows'
+        run: git config --global core.protectNTFS true
+
+      - name: Checkout contribution
+        uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3
+        with:
+          ref: ${{ env.CONTRIBUTION_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact source, upstream base, and clean checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$CONTRIBUTION_SHA" ]]
+          [[ "$(git rev-parse HEAD^)" == "$BASELINE_SHA" ]]
+          status=$(git status --porcelain)
+          [[ -z "$status" ]]
+          git diff --check "$BASELINE_SHA" "$CONTRIBUTION_SHA"
+          echo "Source $CONTRIBUTION_SHA, upstream base $BASELINE_SHA"
+
+      - name: Set up Python
+        uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c # v4
+        with:
+          python-version: '3.12'
+
+      - name: Install regression dependencies
+        run: python -m pip install openai==3.65.0 pytest==9.2.0
+
+      - name: Run Top-K judge regressions
+        run: python -m pytest -q examples/gpt-5/prompt-optimization-cookbook/scripts/test_llm_judge.py
+
+      - name: Install notebook validator
+        if: runner.os == 'Linux'
+        run: python -m pip install nbformat
+
+      - name: Validate changed notebooks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          git update-ref refs/remotes/origin/main "$BASELINE_SHA"
+          python .github/scripts/check_notebooks.py
