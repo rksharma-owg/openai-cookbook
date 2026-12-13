@@ -1,0 +1,95 @@
+name: Cookbook diarization evaluator preflight
+
+on:
+  push:
+    branches: [ci/diarization-eval-dependency-preflight]
+
+permissions:
+  contents: read
+
+env:
+  CONTRIBUTION_SHA: e7e1fb23e0d3686eccaba031681bdab3e3fd501b
+  BASELINE_SHA: 70ddb44b10ae224e8ae03e4c8a046c41957a7462
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  validate:
+    name: Validate evaluator (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Enable Windows path protections
+        if: runner.os == 'Windows'
+        run: git config --global core.protectNTFS true
+
+      - name: Checkout contribution
+        uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744
+        with:
+          ref: ${{ env.CONTRIBUTION_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact source and checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$CONTRIBUTION_SHA" ]]
+          [[ "$(git rev-parse HEAD^)" == "$BASELINE_SHA" ]]
+          status="$(git status --porcelain)"
+          [[ -z "$status" ]]
+          git diff --check "$BASELINE_SHA" "$CONTRIBUTION_SHA"
+          echo "Source $CONTRIBUTION_SHA, upstream base $BASELINE_SHA"
+
+      - name: Set up Python
+        uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c
+        with:
+          python-version: '3.12'
+
+      - name: Install standalone evaluator dependencies
+        working-directory: examples/audio/diarization/sample
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv .eval-preflight
+          case "$RUNNER_OS" in
+            Windows) eval_python=.eval-preflight/Scripts/python.exe ;;
+            *) eval_python=.eval-preflight/bin/python ;;
+          esac
+          printf 'EVAL_PYTHON=%s\n' "$eval_python" >> "$GITHUB_ENV"
+          "$eval_python" --version
+          "$eval_python" -m pip install -r requirements-eval.txt
+          "$eval_python" -m pip check
+
+      - name: Run offline demo and evaluator tests
+        working-directory: examples/audio/diarization/sample
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$EVAL_PYTHON" evaluate.py --reference examples/reference.json --prediction examples/final.json --draft examples/draft.json --out preflight-example-report
+          "$EVAL_PYTHON" - <<'PY'
+          import json
+          import math
+          from pathlib import Path
+
+          report = Path("preflight-example-report")
+          assert (report / "report.html").is_file()
+          scores = json.loads((report / "metrics.json").read_text())["metrics"]
+          for name, expected in {"wer": 2 / 7, "der_exact": 0.6, "der_250ms": 9 / 14}.items():
+              assert math.isclose(scores["draft"][name]["rate"], expected)
+              assert scores["final"][name]["rate"] == 0
+          PY
+          "$EVAL_PYTHON" -m unittest -v test_evaluate
+
+      - name: Validate changed notebooks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install nbformat
+          git update-ref refs/remotes/origin/main "$BASELINE_SHA"
+          python .github/scripts/check_notebooks.py
