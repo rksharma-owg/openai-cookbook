@@ -1,0 +1,79 @@
+name: Cookbook voice-tuning offline UTF-8 preflight
+
+on:
+  push:
+    branches: [ci/voice-tuning-offline-utf8-preflight]
+
+permissions:
+  contents: read
+
+env:
+  CONTRIBUTION_SHA: 66c137f1fd97ba545c762ad9ed0cdd1023b3cecc
+  BASELINE_SHA: 70ddb44b10ae224e8ae03e4c8a046c41957a7462
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  validate:
+    name: Validate voice-tuning notebook (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Enable Windows path protections
+        if: runner.os == 'Windows'
+        run: git config --global core.protectNTFS true
+
+      - name: Checkout contribution
+        uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744
+        with:
+          ref: ${{ env.CONTRIBUTION_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact source and checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$CONTRIBUTION_SHA" ]]
+          [[ "$(git rev-parse HEAD^)" == "$BASELINE_SHA" ]]
+          [[ -z "$(git status --porcelain)" ]]
+          git diff --check "$BASELINE_SHA" "$CONTRIBUTION_SHA"
+          echo "Source $CONTRIBUTION_SHA, upstream base $BASELINE_SHA"
+
+      - name: Set up Python
+        uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c
+        with:
+          python-version: '3.12'
+
+      - name: Install notebook dependencies
+        run: python -m pip install -r examples/audio/audio_understanding_voice_tuning/requirements.txt
+
+      - name: Validate changed notebooks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git update-ref refs/remotes/origin/main "$BASELINE_SHA"
+          python .github/scripts/check_notebooks.py
+
+      - name: Run voice-tuning tests
+        working-directory: examples/audio/audio_understanding_voice_tuning
+        run: python -m unittest discover -s tests -q
+
+      - name: Execute the notebook offline under a non-UTF-8 locale
+        working-directory: examples/audio/audio_understanding_voice_tuning
+        env:
+          PYTHONUTF8: "0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export LC_ALL=C PYTHONCOERCECLOCALE=0
+          fi
+          python -c "import codecs, locale, sys; encoding = locale.getencoding(); print(f'Python {sys.version.split()[0]}, default text encoding: {encoding}'); assert sys.flags.utf8_mode == 0 and codecs.lookup(encoding).name != 'utf-8'"
+          python validate_notebook.py
