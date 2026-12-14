@@ -1,0 +1,102 @@
+name: Cookbook Arabic fixture checkout preflight
+
+on:
+  push:
+    branches: [ci/arabic-fixture-checkout-bytes-preflight]
+
+permissions:
+  contents: read
+
+env:
+  CONTRIBUTION_SHA: d61680930b6bf8e7dbe35d1bbaf8498b5764ddfa
+  BASELINE_SHA: 70ddb44b10ae224e8ae03e4c8a046c41957a7462
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  validate:
+    name: Validate fixture checkout (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Enable CRLF conversion and NTFS path protections
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf true
+          git config --global core.protectNTFS true
+
+      - name: Checkout contribution
+        uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744
+        with:
+          ref: ${{ env.CONTRIBUTION_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact source and checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$CONTRIBUTION_SHA" ]]
+          [[ "$(git rev-parse HEAD^)" == "$BASELINE_SHA" ]]
+          [[ -z "$(git status --porcelain)" ]]
+          git diff --check "$BASELINE_SHA" "$CONTRIBUTION_SHA"
+          echo "Source $CONTRIBUTION_SHA, upstream base $BASELINE_SHA"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            [[ "$(git config --get core.autocrlf)" == true ]]
+            git config --show-origin --get core.autocrlf
+          fi
+          git ls-files --eol -- 'examples/audio/audio_understanding_voice_tuning/fixtures/arabic*.json'
+
+      - name: Set up Python
+        uses: actions/setup-python@7f4fc3e22c37d6ff65e88745f38bd3157c663f7c
+        with:
+          python-version: '3.12'
+
+      - name: Verify fixture SHA-256 and line endings
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from hashlib import sha256
+          import json
+          import os
+          from pathlib import Path
+
+          fixtures = Path("examples/audio/audio_understanding_voice_tuning/fixtures")
+          manifest_bytes = (fixtures / "arabic_assistant_pair.json").read_bytes()
+          if os.environ["RUNNER_OS"] == "Windows":
+              assert b"\r\n" in manifest_bytes, "The control fixture must have CRLF"
+              print("Windows control fixture has CRLF with core.autocrlf=true")
+          manifest = json.loads(manifest_bytes)
+          source = manifest["assessments"][0]
+          assert source["source_file"] == "arabic_short_screen.json"
+          raw = (fixtures / source["source_file"]).read_bytes()
+          actual = sha256(raw).hexdigest()
+          assert b"\r\n" not in raw, "The hashed fixture must retain its checked-in LF bytes"
+          assert actual == source["source_sha256"], (actual, source["source_sha256"])
+          print(f"Verified fixture SHA-256: {actual}")
+          PY
+
+      - name: Install notebook dependencies
+        run: python -m pip install -r examples/audio/audio_understanding_voice_tuning/requirements.txt
+
+      - name: Run recorded-audio tests
+        working-directory: examples/audio/audio_understanding_voice_tuning
+        run: python -m unittest discover -s tests -p test_recorded_audio.py -v
+
+      - name: Run voice-tuning suite
+        working-directory: examples/audio/audio_understanding_voice_tuning
+        run: python -m unittest discover -s tests -q
+
+      - name: Validate changed notebooks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git update-ref refs/remotes/origin/main "$BASELINE_SHA"
+          python .github/scripts/check_notebooks.py
